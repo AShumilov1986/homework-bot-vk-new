@@ -4,6 +4,7 @@ import os
 import random
 import sys
 import time
+from http import HTTPStatus
 
 import requests
 import vk_api
@@ -20,7 +21,6 @@ RETRY_PERIOD = 600
 ENDPOINT = 'https://practicum.yandex.ru/api/user_api/homework_statuses/'
 HEADERS = {'Authorization': f'OAuth {PRACTICUM_TOKEN}'}
 
-
 HOMEWORK_VERDICTS = {
     'approved': 'Работа проверена: ревьюеру всё понравилось. Ура!',
     'reviewing': 'Работа взята на проверку ревьюером.',
@@ -28,12 +28,19 @@ HOMEWORK_VERDICTS = {
 }
 
 
-logging.basicConfig(
-    level=logging.DEBUG,
-    format='%(asctime)s [%(levelname)s] %(message)s',
-    handlers=[logging.StreamHandler(sys.stdout)]
-)
 logger = logging.getLogger(__name__)
+
+
+class BotError(Exception):
+    """Базовое исключение для ошибок работы бота."""
+
+
+class MissingTokensError(BotError):
+    """Отсутствуют обязательные переменные окружения."""
+
+
+class APIResponseError(BotError):
+    """Ответ API отличается от ожидаемого."""
 
 
 def check_tokens():
@@ -44,70 +51,87 @@ def check_tokens():
         'VK_USER_ID': VK_USER_ID,
     }
     missing = [name for name, value in tokens.items() if not value]
-    for name in missing:
-        logger.critical(
-            f'Отсутствует обязательная переменная окружения: {name}'
+    if missing:
+        raise MissingTokensError(
+            f'Отсутствуют обязательные переменные окружения: '
+            f'{", ".join(missing)}'
         )
-    return not missing
 
 
 def send_message(vk, message):
-    """Отправляет сообщение в VK-чат пользователя."""
+    """Отправляет сообщение в VK-чат. Возвращает True при успехе."""
     try:
         vk.messages.send(
             user_id=int(VK_USER_ID),
             message=message,
             random_id=random.randint(0, 100000),
         )
-    except vk_api.exceptions.ApiError as error:
+    except (vk_api.exceptions.ApiError, requests.RequestException) as error:
         logger.error(f'Сбой при отправке сообщения в VK: {error}')
-    else:
-        logger.debug(f'Бот отправил сообщение "{message}"')
+        return False
+    logger.debug(f'Бот отправил сообщение "{message}"')
+    return True
 
 
 def get_api_answer(timestamp):
     """Делает запрос к API и возвращает ответ, приведённый к типам Python."""
     payload = {'from_date': timestamp}
+    safe_headers = {'Authorization': f'OAuth {PRACTICUM_TOKEN[:4]}***'}
+    logger.debug(
+        f'Запрос к API: адрес {ENDPOINT}, заголовки {safe_headers}, '
+        f'параметры {payload}'
+    )
     try:
         response = requests.get(ENDPOINT, headers=HEADERS, params=payload)
     except requests.RequestException as error:
         raise ConnectionError(
             f'Ошибка при запросе к эндпоинту {ENDPOINT}: {error}'
         )
-    if response.status_code != 200:
-        raise ConnectionError(
-            f'Эндпоинт {ENDPOINT} недоступен. '
-            f'Код ответа API: {response.status_code}'
+    if response.status_code != HTTPStatus.OK:
+        raise APIResponseError(
+            f'{ENDPOINT} ответил со статус-кодом {response.status_code}, '
+            f'ожидался {HTTPStatus.OK}'
         )
     try:
         return response.json()
     except json.JSONDecodeError:
-        raise ValueError('Ответ API не удалось привести к типам данных Python')
+        raise APIResponseError(
+            'Ответ API не удалось привести к типам данных Python'
+        )
 
 
 def check_response(response):
-    """Проверяет соответствие ответа API ожидаемой структуре."""
+    """Проверяет соответствие ответу API ожидаемой структуре."""
     if not isinstance(response, dict):
-        raise TypeError('Ответ API должен быть словарём')
+        raise TypeError(
+            f'В ответе API ожидался словарь, получен {type(response).__name__}'
+        )
     homeworks = response.get('homeworks')
     if homeworks is None:
         raise KeyError('В ответе API отсутствует ключ "homeworks"')
     if not isinstance(homeworks, list):
-        raise TypeError('В ответе API homeworks должен быть списком')
+        raise TypeError(
+            f'В ответе API "homeworks" должен быть списком, '
+            f'получен {type(homeworks).__name__}'
+        )
+    if 'current_date' not in response:
+        raise KeyError('В ответе API отсутствует ключ "current_date"')
     return homeworks
 
 
 def parse_status(homework):
     """Извлекает статус работы и формирует сообщение для отправки."""
     if not isinstance(homework, dict):
-        raise TypeError('Элемент списка homeworks не является словарём')
+        raise TypeError(
+            f'Элемент списка "homeworks" должен быть словарём, '
+            f'получен {type(homework).__name__}'
+        )
     try:
         homework_name = homework['homework_name']
         status = homework['status']
     except KeyError as error:
         raise KeyError(f'В информации о работе нет ожидаемого ключа: {error}')
     if status not in HOMEWORK_VERDICTS:
-        logger.error(f'Неожиданный статус домашней работы: {status}')
         raise ValueError(f'Неожиданный статус домашней работы: {status}')
     verdict = HOMEWORK_VERDICTS[status]
     return f'Изменился статус проверки работы "{homework_name}". {verdict}'
@@ -115,9 +139,7 @@ def parse_status(homework):
 
 def main():
     """Основная логика работы бота."""
-    if not check_tokens():
-        logger.critical('Программа принудительно остановлена.')
-        sys.exit(1)
+    check_tokens()
 
     logger.debug('Бот запущен')
     vk_session = vk_api.VkApi(token=VK_TOKEN)
@@ -129,13 +151,17 @@ def main():
         try:
             response = get_api_answer(timestamp)
             homeworks = check_response(response)
-            if homeworks:
+            if not homeworks:
+                logger.debug('В ответе отсутствуют новые статусы')
+                timestamp = response['current_date']
+            else:
+                all_sent = True
                 for homework in homeworks:
                     message = parse_status(homework)
-                    send_message(vk, message)
-            else:
-                logger.debug('В ответе отсутствуют новые статусы')
-            timestamp = response.get('current_date', timestamp)
+                    if not send_message(vk, message):
+                        all_sent = False
+                if all_sent:
+                    timestamp = response['current_date']
         except Exception as error:
             message = f'Сбой в работе программы: {error}'
             logger.exception(message)
@@ -147,4 +173,13 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format='%(asctime)s [%(levelname)s] %(message)s',
+        handlers=[logging.StreamHandler(sys.stdout)]
+    )
+    try:
+        main()
+    except MissingTokensError as error:
+        logger.critical(f'Программа принудительно остановлена: {error}')
+        sys.exit(1)
