@@ -139,7 +139,11 @@ def parse_status(homework):
 
 def main():
     """Основная логика работы бота."""
-    check_tokens()
+    try:
+        check_tokens()
+    except MissingTokensError as error:
+        logger.critical(f'Программа принудительно остановлена: {error}')
+        sys.exit(1)
 
     logger.debug('Бот запущен')
     vk_session = vk_api.VkApi(token=VK_TOKEN)
@@ -178,8 +182,7 @@ if __name__ == '__main__':
         format='%(asctime)s [%(levelname)s] %(message)s',
         handlers=[logging.StreamHandler(sys.stdout)]
     )
-    try:
-        main()
-    except MissingTokensError as error:
-        logger.critical(f'Программа принудительно остановлена: {error}')
-        sys.exit(1)
+    main()
+# Тут сначала прописал через try main() с последующим принудительным
+# завершением программы, если отсутствует какая-то переменная, но автотесты не
+# проходили. Пришлось перености перехват внутрь main()
