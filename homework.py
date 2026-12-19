@@ -10,6 +10,8 @@ import requests
 import vk_api
 from dotenv import load_dotenv
 
+from exceptions import APIResponseError, MissingTokensError
+
 load_dotenv()
 
 
@@ -29,18 +31,6 @@ HOMEWORK_VERDICTS = {
 
 
 logger = logging.getLogger(__name__)
-
-
-class BotError(Exception):
-    """Базовое исключение для ошибок работы бота."""
-
-
-class MissingTokensError(BotError):
-    """Отсутствуют обязательные переменные окружения."""
-
-
-class APIResponseError(BotError):
-    """Ответ API отличается от ожидаемого."""
 
 
 def check_tokens():
@@ -119,7 +109,7 @@ def check_response(response):
             f'получен {type(homeworks).__name__}'
         )
     if 'current_date' not in response:
-        raise KeyError('В ответе API отсутствует ключ "current_date"')
+        logger.error('В ответе API отсутствует ключ "current_date"')
     return homeworks
 
 
@@ -157,7 +147,7 @@ def main():
             homeworks = check_response(response)
             if not homeworks:
                 logger.debug('В ответе отсутствуют новые статусы')
-                timestamp = response['current_date']
+                timestamp = response.get('current_date', timestamp)
             else:
                 all_sent = True
                 for homework in homeworks:
@@ -165,7 +155,7 @@ def main():
                     if not send_message(vk, message):
                         all_sent = False
                 if all_sent:
-                    timestamp = response['current_date']
+                    timestamp = response.get('current_date', timestamp)
         except Exception as error:
             message = f'Сбой в работе программы: {error}'
             logger.exception(message)
