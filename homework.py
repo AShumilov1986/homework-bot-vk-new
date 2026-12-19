@@ -51,6 +51,10 @@ def check_tokens():
         'VK_USER_ID': VK_USER_ID,
     }
     missing = [name for name, value in tokens.items() if not value]
+    for name in missing:
+        logger.critical(
+            f'Отсутствует обязательная переменная окружения: {name}'
+        )
     if missing:
         raise MissingTokensError(
             f'Отсутствуют обязательные переменные окружения: '
@@ -139,11 +143,7 @@ def parse_status(homework):
 
 def main():
     """Основная логика работы бота."""
-    try:
-        check_tokens()
-    except MissingTokensError as error:
-        logger.critical(f'Программа принудительно остановлена: {error}')
-        sys.exit(1)
+    check_tokens()
 
     logger.debug('Бот запущен')
     vk_session = vk_api.VkApi(token=VK_TOKEN)
@@ -182,7 +182,7 @@ if __name__ == '__main__':
         format='%(asctime)s [%(levelname)s] %(message)s',
         handlers=[logging.StreamHandler(sys.stdout)]
     )
-    main()
-# Тут сначала прописал через try main() с последующим принудительным
-# завершением программы, если отсутствует какая-то переменная, но автотесты не
-# проходили. Пришлось перености перехват внутрь main()
+    try:
+        main()
+    except MissingTokensError:
+        sys.exit(1)
